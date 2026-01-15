@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Odoo Debug Toggle",
+  "version": "1.0",
+  "description": "Toggle Odoo Debug mode",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "action": {
+    "default_title": "Toggle Odoo Debug Mode",
+    "default_icon": "src/icons/monkeynormal.png"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Period",
+        "mac": "Command+Period"
+      },
+      "description": "Toggle Debug Mode (Click Action)"
+    },
+    "set_mode_normal": {
+      "description": "Switch to Normal Mode"
+    },
+    "set_mode_debug": {
+      "description": "Switch to Debug Mode"
+    },
+    "set_mode_assets": {
+      "description": "Switch to Assets Mode"
+    }
+  },
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "src/options/options.html",
+    "open_in_tab": false
+  }
+}
