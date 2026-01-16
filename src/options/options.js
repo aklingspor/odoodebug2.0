@@ -1,99 +1,67 @@
-// Themes
 const THEMES = [
   { id: 'monkey', name: 'Monkey' },
   { id: 'cat', name: 'Cat' },
   { id: 'bird', name: 'Bird' },
-  { id: 'person', name: 'Person' }
+  { id: 'person', name: 'Person' },
+  { id: 'angry', name: 'Smiley' },
+  { id: 'color', name: 'Dots' },
+  { id: 'plant', name: 'Plant' },
+  { id: 'christmas', name: 'Christmas' },
+  { id: 'fish', name: 'Fish' },
+  { id: 'ninja', name: 'Ninja' }
 ];
 
-const themeGrid = document.getElementById('theme-grid');
-const saveButton = document.getElementById('save');
-const statusDiv = document.getElementById('status');
-const configureShortcutsBtn = document.getElementById('configure-shortcuts');
+const grid = document.getElementById('theme-grid');
+const status = document.getElementById('status');
+let selected = 'monkey';
 
-// Shortcut Elements
-const shortcutEls = {
-  '_execute_action': document.getElementById('shortcut-toggle'),
-  'set_mode_normal': document.getElementById('shortcut-normal'),
-  'set_mode_debug': document.getElementById('shortcut-debug'),
-  'set_mode_assets': document.getElementById('shortcut-assets')
-};
+// Render theme options
+THEMES.forEach(({ id, name }) => {
+  const div = document.createElement('div');
+  div.className = 'theme-option';
+  div.dataset.id = id;
+  div.innerHTML = `
+    <img src="/src/icons/${id}debug.png" alt="${name}">
+    <div class="theme-name">${name}</div>
+  `;
+  div.onclick = () => {
+    selected = id;
+    document.querySelectorAll('.theme-option').forEach(el => 
+      el.classList.toggle('selected', el.dataset.id === id)
+    );
+  };
+  grid.appendChild(div);
+});
 
-let selectedThemeId = 'monkey';
-
-function renderThemes() {
-  themeGrid.innerHTML = '';
-  THEMES.forEach(theme => {
-    const div = document.createElement('div');
-    div.className = `theme-option ${theme.id === selectedThemeId ? 'selected' : ''}`;
-    div.dataset.id = theme.id;
-    
-    // Preview image (using the debug/normal version as a preview)
-    const img = document.createElement('img');
-    // Use absolute path from root
-    img.src = `/src/icons/${theme.id}debug.png`;
-    img.alt = theme.name;
-    
-    const name = document.createElement('div');
-    name.className = 'theme-name';
-    name.textContent = theme.name;
-    
-    div.appendChild(img);
-    div.appendChild(name);
-    
-    div.addEventListener('click', () => {
-      selectedThemeId = theme.id;
-      updateSelection();
-    });
-    
-    themeGrid.appendChild(div);
-  });
-}
-
-function updateSelection() {
-  const options = document.querySelectorAll('.theme-option');
-  options.forEach(opt => {
-    if (opt.dataset.id === selectedThemeId) {
-      opt.classList.add('selected');
-    } else {
-      opt.classList.remove('selected');
-    }
-  });
-}
-
-async function loadShortcuts() {
-  const commands = await chrome.commands.getAll();
-  
-  commands.forEach(cmd => {
-    const el = shortcutEls[cmd.name];
-    if (el) {
-      el.textContent = cmd.shortcut || 'Not set';
-    }
-  });
-}
-
-// Load settings
-chrome.storage.sync.get('themeId', (data) => {
-  if (data.themeId) {
-    selectedThemeId = data.themeId;
-  }
-  renderThemes();
+// Load saved theme
+chrome.storage.sync.get('themeId', ({ themeId }) => {
+  selected = themeId || 'monkey';
+  document.querySelector(`[data-id="${selected}"]`)?.classList.add('selected');
 });
 
 // Load shortcuts
-loadShortcuts();
-
-// Save settings
-saveButton.addEventListener('click', () => {
-  chrome.storage.sync.set({ themeId: selectedThemeId }, () => {
-    statusDiv.classList.add('visible');
-    setTimeout(() => {
-      statusDiv.classList.remove('visible');
-    }, 2000);
+chrome.commands.getAll().then(commands => {
+  const map = {
+    '_execute_action': 'shortcut-toggle',
+    'set_mode_normal': 'shortcut-normal',
+    'set_mode_debug': 'shortcut-debug',
+    'set_mode_assets': 'shortcut-assets'
+  };
+  commands.forEach(cmd => {
+    const el = document.getElementById(map[cmd.name]);
+    if (el) el.textContent = cmd.shortcut || 'Not set';
   });
 });
 
-// Configure shortcuts
-configureShortcutsBtn.addEventListener('click', () => {
+// Save button
+document.getElementById('save').onclick = () => {
+  chrome.storage.sync.set({ themeId: selected }, () => {
+    status.classList.add('visible');
+    setTimeout(() => status.classList.remove('visible'), 2000);
+  });
+};
+
+// Shortcuts button
+document.getElementById('configure-shortcuts').onclick = () => {
   chrome.tabs.create({ url: 'chrome://extensions/shortcuts' });
-});
+};

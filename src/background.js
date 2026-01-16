@@ -1,282 +1,205 @@
-import { getOdooMode, getUrlForMode, toggleNormalDebug } from './utils/urlHandler.js';
-import { processIcon } from './utils/imageProcessor.js';
+import { getOdooMode, getUrlForMode } from './utils/urlHandler.js';
+import { processIcon, createSparkleFrames } from './utils/imageProcessor.js';
 
-// Default Theme
-const DEFAULT_THEME_ID = 'monkey';
-
-let currentThemeId = DEFAULT_THEME_ID;
+let themeId = null;
 let clickTimer = null;
-const CLICK_DELAY = 250; // ms to wait for double click
-let settingsLoaded = false;
-let settingsPromise = null;
-
-// Cache for processed icon ImageData objects
-// Key: iconPath, Value: ImageData
 const iconCache = new Map();
+const pendingUpdates = [];
+const MODES = ['normal', 'debug', 'assets'];
+const MODE_MAP = { set_mode_normal: 'normal', set_mode_debug: 'debug', set_mode_assets: 'assets' };
 
-// Processing Queue for deduplication
-// Key: iconPath, Value: Promise<ImageData|null>
-const processingQueue = new Map();
+// Christmas animation state
+const christmasAnimations = new Map(); // tabId -> interval
+let sparkleFrames = null;
 
-// --- Initialization & Storage ---
-
-async function loadSettings() {
-  const data = await chrome.storage.sync.get('themeId');
-  let newThemeId = DEFAULT_THEME_ID;
-
-  if (data.themeId) {
-    // Migration: man -> person
-    if (data.themeId === 'man') {
-      newThemeId = 'person';
-      chrome.storage.sync.set({ themeId: 'person' });
-    } else {
-      newThemeId = data.themeId;
-    }
+// --- Create Christmas sparkle frames ---
+async function ensureSparkleFrames() {
+  if (sparkleFrames) return;
+  const basePath = chrome.runtime.getURL('src/icons/christmasdebug.png');
+  const baseIcon = iconCache.get(basePath) || await processIcon(basePath);
+  if (baseIcon) {
+    sparkleFrames = createSparkleFrames(baseIcon, 6);
   }
-
-  // If theme changed (or initial load), clear cache to ensure we fetch new icons
-  if (currentThemeId !== newThemeId) {
-    iconCache.clear();
-    processingQueue.clear(); // Invalidate any pending requests for old theme
-    currentThemeId = newThemeId;
-  }
-  
-  settingsLoaded = true;
 }
 
-// Start loading settings immediately
-settingsPromise = loadSettings();
-
-chrome.runtime.onInstalled.addListener(async () => {
-  await settingsPromise;
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (tabs[0]) updateIcon(tabs[0]);
+// --- Start Christmas animation for a tab ---
+function startChristmasAnimation(tabId) {
+  if (christmasAnimations.has(tabId)) return;
+  
+  ensureSparkleFrames().then(() => {
+    if (!sparkleFrames || sparkleFrames.length === 0) return;
+    
+    let frameIndex = 0;
+    const interval = setInterval(() => {
+      chrome.action.setIcon({
+        tabId,
+        imageData: { 128: sparkleFrames[frameIndex] }
+      }).catch(() => stopChristmasAnimation(tabId));
+      frameIndex = (frameIndex + 1) % sparkleFrames.length;
+    }, 300);
+    
+    christmasAnimations.set(tabId, interval);
+    
+    // Set initial icon
+    chrome.action.setIcon({
+      tabId,
+      imageData: { 128: sparkleFrames[0] }
+    }).catch(() => {});
   });
-});
+}
 
-chrome.runtime.onStartup.addListener(async () => {
-  await settingsPromise;
-});
+// --- Stop Christmas animation for a tab ---
+function stopChristmasAnimation(tabId) {
+  const interval = christmasAnimations.get(tabId);
+  if (interval) {
+    clearInterval(interval);
+    christmasAnimations.delete(tabId);
+  }
+}
+
+// --- Set global default icon ---
+function setGlobalIcon(mode) {
+  if (!themeId) return;
+  const path = chrome.runtime.getURL(`src/icons/${themeId}${mode}.png`);
+  chrome.action.setIcon(iconCache.has(path)
+    ? { imageData: { 128: iconCache.get(path) } }
+    : { path }
+  ).catch(() => {});
+}
+
+// --- Set per-tab icon ---
+function setTabIcon(tabId, mode) {
+  if (!themeId) return;
+  
+  // Handle Christmas debug animation
+  if (themeId === 'christmas' && mode === 'debug') {
+    startChristmasAnimation(tabId);
+    return;
+  }
+  
+  // Stop animation if switching away from Christmas debug
+  stopChristmasAnimation(tabId);
+  
+  const path = chrome.runtime.getURL(`src/icons/${themeId}${mode}.png`);
+  chrome.action.setIcon(iconCache.has(path)
+    ? { tabId, imageData: { 128: iconCache.get(path) } }
+    : { tabId, path }
+  ).catch(() => {});
+}
+
+// --- Precache all theme icons ---
+function precacheIcons() {
+  if (!themeId) return Promise.resolve();
+  return Promise.all(MODES.map(mode => {
+    const path = chrome.runtime.getURL(`src/icons/${themeId}${mode}.png`);
+    if (iconCache.has(path)) return;
+    return processIcon(path).then(data => data && iconCache.set(path, data));
+  }));
+}
+
+// --- Process queued updates ---
+function flushPendingUpdates() {
+  while (pendingUpdates.length) {
+    const tab = pendingUpdates.shift();
+    if (tab?.url && tab?.id) setTabIcon(tab.id, getOdooMode(tab.url));
+  }
+}
+
+// --- Initialization ---
+const ready = (async () => {
+  const session = await chrome.storage.session.get('themeId');
+  if (session.themeId) {
+    themeId = session.themeId;
+    setGlobalIcon('normal');
+    flushPendingUpdates();
+  }
+  
+  const sync = await chrome.storage.sync.get('themeId');
+  let syncTheme = sync.themeId;
+  
+  if (syncTheme === 'man') {
+    syncTheme = 'person';
+    chrome.storage.sync.set({ themeId: 'person' });
+  }
+  
+  const finalTheme = syncTheme || 'monkey';
+  
+  if (finalTheme !== themeId) {
+    themeId = finalTheme;
+    chrome.storage.session.set({ themeId: finalTheme });
+    iconCache.clear();
+    setGlobalIcon('normal');
+    flushPendingUpdates();
+  }
+  
+  await precacheIcons();
+  chrome.tabs.query({}, tabs => tabs.forEach(t => t?.url && setTabIcon(t.id, getOdooMode(t.url))));
+})();
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'sync' && changes.themeId) {
-    const newThemeId = changes.themeId.newValue;
-    if (currentThemeId !== newThemeId) {
-        currentThemeId = newThemeId;
-        // Clear cache so we don't serve old theme icons
-        iconCache.clear();
-        processingQueue.clear();
-        
-        // Update all tabs to reflect the new theme immediately
-        chrome.tabs.query({}, (tabs) => {
-            if (chrome.runtime.lastError) return; // Tab query failed
-            for (const tab of tabs) {
-                updateIcon(tab);
-            }
-        });
-    }
+  if (area === 'sync' && changes.themeId?.newValue && changes.themeId.newValue !== themeId) {
+    // Stop all Christmas animations when theme changes
+    christmasAnimations.forEach((_, tabId) => stopChristmasAnimation(tabId));
+    sparkleFrames = null;
+    
+    themeId = changes.themeId.newValue;
+    chrome.storage.session.set({ themeId });
+    iconCache.clear();
+    setGlobalIcon('normal');
+    precacheIcons().then(() => chrome.tabs.query({}, tabs => tabs.forEach(t => t?.url && setTabIcon(t.id, getOdooMode(t.url)))));
   }
 });
-
 
 // --- Icon Management ---
-
-function getIconPath(mode) {
-  return `/src/icons/${currentThemeId}${mode}.png`;
+function updateIcon(tab) {
+  if (!tab?.url || !tab?.id) return;
+  if (!themeId) {
+    pendingUpdates.push(tab);
+    return;
+  }
+  setTabIcon(tab.id, getOdooMode(tab.url));
 }
 
-/**
- * Helper to safely set the extension icon, ignoring errors if tab closed.
- */
-async function safeSetIcon(details) {
-  try {
-    await chrome.action.setIcon(details);
-  } catch (error) {
-    // Check if it's a "tab does not exist" type error, which is common and benign
-    if (error.message.includes('No tab with id') || 
-        (chrome.runtime.lastError && chrome.runtime.lastError.message.includes('No tab with id'))) {
-        // Ignore
-        return;
-    }
-    console.error('Failed to set icon:', error);
-  }
+// --- Navigation ---
+function navigate(tabId, currentUrl, newUrl) {
+  if (newUrl !== currentUrl) chrome.tabs.update(tabId, { url: newUrl });
 }
 
-/**
- * Fetches or processes the icon, using cache and request deduplication.
- */
-async function getProcessedIcon(iconPath) {
-  // 1. Check Cache
-  if (iconCache.has(iconPath)) {
-    return iconCache.get(iconPath);
-  }
-
-  // 2. Check In-Flight Requests (Deduplication)
-  if (processingQueue.has(iconPath)) {
-    return await processingQueue.get(iconPath);
-  }
-
-  // 3. Start New Request
-  const task = processIcon(iconPath).then(data => {
-    if (data) {
-        iconCache.set(iconPath, data);
-    }
-    processingQueue.delete(iconPath); // Cleanup queue
-    return data;
-  });
-
-  processingQueue.set(iconPath, task);
-  return await task;
-}
-
-async function updateIcon(tab) {
-  // Wait for settings to load if they haven't yet
-  if (!settingsLoaded) {
-    await settingsPromise;
-  }
-
-  if (!tab || !tab.url || !tab.id) return;
-  
-  const mode = getOdooMode(tab.url);
-  const iconPath = getIconPath(mode);
-  
-  try {
-    const processedImageData = await getProcessedIcon(iconPath);
-
-    if (processedImageData) {
-      await safeSetIcon({
-        tabId: tab.id,
-        imageData: {
-          '128': processedImageData
-        }
-      });
-    } else {
-      // Fallback
-      await safeSetIcon({
-        tabId: tab.id,
-        path: iconPath
-      });
-    }
-  } catch (error) {
-    // Global fallback for any unexpected errors
-    try {
-        await safeSetIcon({ tabId: tab.id, path: iconPath });
-    } catch(e) {}
-  }
-}
-
-// --- Event Listeners ---
-
-// Handle Command Shortcuts
-chrome.commands.onCommand.addListener(async (command) => {
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (chrome.runtime.lastError || !tabs || !tabs[0]) return;
-  
-  const tab = tabs[0];
+// --- Click Handling ---
+chrome.action.onClicked.addListener(tab => {
   if (!tab.url) return;
-
-  let nextUrl = tab.url;
-
-  switch (command) {
-    case 'set_mode_normal':
-      nextUrl = getUrlForMode(tab.url, 'normal');
-      break;
-    case 'set_mode_debug':
-      nextUrl = getUrlForMode(tab.url, 'debug');
-      break;
-    case 'set_mode_assets':
-      nextUrl = getUrlForMode(tab.url, 'assets');
-      break;
-    default:
-        return; 
-  }
-
-  if (nextUrl !== tab.url) {
-    chrome.tabs.update(tab.id, { url: nextUrl }, () => {
-        // Handle update errors (e.g. navigation blocked)
-        if (chrome.runtime.lastError) {
-            console.debug('Navigation failed:', chrome.runtime.lastError);
-        }
-    });
-  }
-});
-
-
-// Handle Click (Single vs Double)
-chrome.action.onClicked.addListener((tab) => {
-  if (!tab.url) return;
-
   if (clickTimer) {
-    // Double click detected
     clearTimeout(clickTimer);
     clickTimer = null;
-    handleDoubleClick(tab);
+    navigate(tab.id, tab.url, getUrlForMode(tab.url, getOdooMode(tab.url) === 'assets' ? 'normal' : 'assets'));
   } else {
-    // Wait to see if it's a double click
     clickTimer = setTimeout(() => {
       clickTimer = null;
-      handleSingleClick(tab);
-    }, CLICK_DELAY);
+      navigate(tab.id, tab.url, getUrlForMode(tab.url, getOdooMode(tab.url) === 'normal' ? 'debug' : 'normal'));
+    }, 250);
   }
 });
 
-function handleSingleClick(tab) {
-  const nextUrl = toggleNormalDebug(tab.url);
-  if (nextUrl !== tab.url) {
-    chrome.tabs.update(tab.id, { url: nextUrl }, () => {
-        if (chrome.runtime.lastError) {/* ignore */}
-    });
-  }
-}
-
-function handleDoubleClick(tab) {
-  const currentMode = getOdooMode(tab.url);
-  let nextUrl;
-  
-  if (currentMode === 'assets') {
-    nextUrl = getUrlForMode(tab.url, 'normal');
-  } else {
-    nextUrl = getUrlForMode(tab.url, 'assets');
-  }
-
-  if (nextUrl !== tab.url) {
-    chrome.tabs.update(tab.id, { url: nextUrl }, () => {
-        if (chrome.runtime.lastError) {/* ignore */}
-    });
-  }
-}
-
-// Update icon on navigation
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  // Optimization: Only update icon if URL changed or status is complete (loading finished)
-  if (changeInfo.status === 'complete' || changeInfo.url) {
-    updateIcon(tab);
-  }
+// --- Keyboard Shortcuts ---
+chrome.commands.onCommand.addListener(cmd => {
+  const mode = MODE_MAP[cmd];
+  if (!mode) return;
+  chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
+    if (tab?.url) navigate(tab.id, tab.url, getUrlForMode(tab.url, mode));
+  });
 });
 
-// Update icon on tab switch
-chrome.tabs.onActivated.addListener(async (activeInfo) => {
-  try {
-      const tab = await chrome.tabs.get(activeInfo.tabId);
-      if (chrome.runtime.lastError) return;
-      updateIcon(tab);
-  } catch (e) {
-      // Tab might have closed immediately
-  }
+// --- Tab Events ---
+chrome.tabs.onUpdated.addListener((_, info, tab) => {
+  if (info.url || info.status === 'complete') updateIcon(tab);
 });
 
-// Initial load
-settingsPromise.then(() => {
-    // Set the global default icon immediately
-    const defaultPath = '/src/icons/monkeynormal.png';
-    // We can set the path globally as a fallback
-    chrome.action.setIcon({ path: defaultPath });
-    
-    // Also pre-warm cache for the *actual* user selected theme
-    // We can't just call getProcessedIcon because we need to set the icon.
-    // And to set the icon globally with imageData, we need to be careful.
-    // The safest way on startup is to just let the tabs update themselves via the query below.
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-        if (tabs[0]) updateIcon(tabs[0]);
-    });
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  chrome.tabs.get(tabId).then(updateIcon).catch(() => {});
 });
+
+// Clean up animations when tabs close
+chrome.tabs.onRemoved.addListener(tabId => stopChristmasAnimation(tabId));
+
+// Initial
+ready.then(() => chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => tab && updateIcon(tab)));

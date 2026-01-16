@@ -1,15 +1,21 @@
 {
   "manifest_version": 3,
-  "name": "Odoo Debug Toggle",
-  "version": "1.0",
-  "description": "Toggle Odoo Debug mode",
+  "name": "Odoo Debug 2.0",
+  "version": "1.3",
+  "description": "Simple and fast extension to toggle Odoo debug modes.",
+  "icons": {
+    "16": "src/icons/monkeynormal.png",
+    "48": "src/icons/monkeynormal.png",
+    "128": "src/icons/monkeynormal.png"
+  },
   "permissions": [
     "storage",
-    "activeTab"
+    "activeTab",
+    "tabs"
   ],
   "action": {
     "default_title": "Toggle Odoo Debug Mode",
-    "default_icon": "src/icons/monkeynormal.png"
+    "default_icon": "src/icons/placeholder.png"
   },
   "commands": {
     "_execute_action": {

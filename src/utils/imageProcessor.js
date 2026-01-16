@@ -1,104 +1,127 @@
-// Module-level variables for canvas reuse
-// This prevents creating new OffscreenCanvas instances for every single icon update,
-// reducing GC pressure and initialization overhead.
-let sharedTargetCanvas = null;
-let sharedTargetCtx = null;
+let canvas, ctx;
 
-// We can't easily reuse the temp canvas because its size depends on the source image,
-// but we can reuse the target since it's always 128x128.
-
-/**
- * Processes an image from a given path: fetches, crops to content bounding box,
- * and scales to a 128x128 ImageData object suitable for chrome.action.setIcon.
- * 
- * @param {string} path - The path to the image file (absolute or relative)
- * @returns {Promise<ImageData|null>} - The processed ImageData or null if failed
- */
 export async function processIcon(path) {
   try {
-    // 1. Fetch the image
-    const response = await fetch(path);
-    if (!response.ok) {
-        throw new Error(`Failed to fetch image: ${response.statusText}`);
+    const res = await fetch(path);
+    if (!res.ok) return null;
+    
+    const bmp = await createImageBitmap(await res.blob());
+    const w = bmp.width, h = bmp.height;
+
+    // Get pixel data
+    const tmp = new OffscreenCanvas(w, h);
+    const tc = tmp.getContext('2d');
+    tc.drawImage(bmp, 0, 0);
+    const { data } = tc.getImageData(0, 0, w, h);
+
+    // Fast edge-scanning bounding box
+    let t = 0, b = h - 1, l = 0, r = w - 1;
+    
+    // Find top
+    outer: for (; t < h; t++) {
+      const row = t * w * 4;
+      for (let x = 0; x < w; x++) if (data[row + x * 4 + 3]) break outer;
     }
-    const blob = await response.blob();
-    const imgBitmap = await createImageBitmap(blob);
-
-    // 2. Create an OffscreenCanvas to analyze the image
-    // Note: Creating a canvas the exact size of the image is usually most efficient 
-    // for pixel scanning.
-    const { width, height } = imgBitmap;
-    const tempCanvas = new OffscreenCanvas(width, height);
-    const tempCtx = tempCanvas.getContext('2d');
-    tempCtx.drawImage(imgBitmap, 0, 0);
-
-    // 3. Get image data to find bounding box
-    const imgData = tempCtx.getImageData(0, 0, width, height);
-    const bbox = getBoundingBox(imgData);
-
-    // 4. Prepare target canvas (128x128) - Reuse instance
-    if (!sharedTargetCanvas) {
-      sharedTargetCanvas = new OffscreenCanvas(128, 128);
-      sharedTargetCtx = sharedTargetCanvas.getContext('2d', { willReadFrequently: true });
+    if (t === h) { // Empty image
+      if (!canvas) { canvas = new OffscreenCanvas(128, 128); ctx = canvas.getContext('2d'); }
+      ctx.clearRect(0, 0, 128, 128);
+      ctx.drawImage(bmp, 0, 0, 128, 128);
+      return ctx.getImageData(0, 0, 128, 128);
     }
     
-    // Clear previous drawing
-    sharedTargetCtx.clearRect(0, 0, 128, 128);
+    // Find bottom
+    outer: for (; b > t; b--) {
+      const row = b * w * 4;
+      for (let x = 0; x < w; x++) if (data[row + x * 4 + 3]) break outer;
+    }
     
-    if (!bbox) {
-      // Empty image or all transparent? Draw original scaled
-      sharedTargetCtx.drawImage(imgBitmap, 0, 0, 128, 128);
-    } else {
-      // Draw cropped and scaled
-      const srcWidth = bbox.right - bbox.left + 1;
-      const srcHeight = bbox.bottom - bbox.top + 1;
-      
-      const scale = Math.min(128 / srcWidth, 128 / srcHeight);
-      const dstWidth = srcWidth * scale;
-      const dstHeight = srcHeight * scale;
-      
-      const dstX = (128 - dstWidth) / 2;
-      const dstY = (128 - dstHeight) / 2;
-      
-      sharedTargetCtx.drawImage(
-        imgBitmap, 
-        bbox.left, bbox.top, srcWidth, srcHeight,
-        dstX, dstY, dstWidth, dstHeight
-      );
+    // Find left
+    outer: for (; l < w; l++) {
+      for (let y = t; y <= b; y++) if (data[(y * w + l) * 4 + 3]) break outer;
+    }
+    
+    // Find right
+    outer: for (; r > l; r--) {
+      for (let y = t; y <= b; y++) if (data[(y * w + r) * 4 + 3]) break outer;
     }
 
-    // 5. Get final ImageData
-    return sharedTargetCtx.getImageData(0, 0, 128, 128);
-
-  } catch (error) {
-    console.error('Error processing icon:', error);
+    // Draw scaled
+    if (!canvas) { canvas = new OffscreenCanvas(128, 128); ctx = canvas.getContext('2d', { willReadFrequently: true }); }
+    ctx.clearRect(0, 0, 128, 128);
+    
+    const sw = r - l + 1, sh = b - t + 1;
+    const scale = 128 / (sw > sh ? sw : sh);
+    const dw = sw * scale, dh = sh * scale;
+    ctx.drawImage(bmp, l, t, sw, sh, (128 - dw) / 2, (128 - dh) / 2, dw, dh);
+    
+    return ctx.getImageData(0, 0, 128, 128);
+  } catch {
     return null;
   }
 }
 
-/**
- * Calculates the bounding box of non-transparent pixels in an ImageData object.
- * 
- * @param {ImageData} imageData 
- * @returns {{left: number, top: number, right: number, bottom: number}|null}
- */
-function getBoundingBox(imageData) {
-  const { data, width, height } = imageData;
-  let minX = width, minY = height, maxX = -1, maxY = -1;
-  let found = false;
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const alpha = data[(y * width + x) * 4 + 3];
-      if (alpha > 0) { // Non-transparent pixel
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-        found = true;
-      }
-    }
+// Create sparkle animation frames for Christmas
+export function createSparkleFrames(sourceImageData, frameCount = 6) {
+  const frames = [];
+  
+  // Create temp canvas with source icon
+  const srcCanvas = new OffscreenCanvas(128, 128);
+  const srcCtx = srcCanvas.getContext('2d');
+  srcCtx.putImageData(sourceImageData, 0, 0);
+  
+  // Sparkle positions (pre-defined for consistency)
+  const sparklePositions = [
+    [{ x: 15, y: 20 }, { x: 105, y: 35 }, { x: 25, y: 95 }, { x: 110, y: 100 }],
+    [{ x: 8, y: 50 }, { x: 95, y: 15 }, { x: 118, y: 70 }, { x: 20, y: 110 }],
+    [{ x: 30, y: 10 }, { x: 115, y: 55 }, { x: 10, y: 75 }, { x: 100, y: 115 }],
+    [{ x: 5, y: 30 }, { x: 90, y: 8 }, { x: 120, y: 90 }, { x: 35, y: 118 }],
+    [{ x: 18, y: 5 }, { x: 108, y: 45 }, { x: 8, y: 100 }, { x: 95, y: 105 }],
+    [{ x: 25, y: 40 }, { x: 100, y: 25 }, { x: 15, y: 85 }, { x: 115, y: 115 }],
+  ];
+  
+  for (let i = 0; i < frameCount; i++) {
+    const c = new OffscreenCanvas(128, 128);
+    const cx = c.getContext('2d');
+    
+    // Draw the base icon
+    cx.drawImage(srcCanvas, 0, 0);
+    
+    // Draw sparkles for this frame
+    const positions = sparklePositions[i % sparklePositions.length];
+    positions.forEach((pos, idx) => {
+      drawSparkle(cx, pos.x, pos.y, idx % 2 === 0 ? '#ffffff' : '#ffed4a');
+    });
+    
+    frames.push(cx.getImageData(0, 0, 128, 128));
   }
+  
+  return frames;
+}
 
-  return found ? { left: minX, top: minY, right: maxX, bottom: maxY } : null;
+// Draw a 4-point star sparkle
+function drawSparkle(ctx, x, y, color) {
+  const size = 16;
+  ctx.fillStyle = color;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 8;
+  
+  ctx.beginPath();
+  // 4-point star
+  ctx.moveTo(x, y - size);
+  ctx.lineTo(x + 4, y - 4);
+  ctx.lineTo(x + size, y);
+  ctx.lineTo(x + 4, y + 4);
+  ctx.lineTo(x, y + size);
+  ctx.lineTo(x - 4, y + 4);
+  ctx.lineTo(x - size, y);
+  ctx.lineTo(x - 4, y - 4);
+  ctx.closePath();
+  ctx.fill();
+  
+  // Center glow
+  ctx.beginPath();
+  ctx.arc(x, y, 4, 0, Math.PI * 2);
+  ctx.fill();
+  
+  ctx.shadowBlur = 0;
 }
